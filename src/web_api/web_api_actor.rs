@@ -347,9 +347,10 @@ impl Actor {
             let mut data = IncomeData::new();
             for v in values {
                 let tag = v["tag"].as_str().unwrap_or_default().to_owned();
-                let val = v["value"].as_f64().unwrap_or(0.0);
-                // sentinel "немає значення" (як в оригіналі)
-                data.insert(tag, if val < -1.79769e300 { None } else { Some(val) });
+                // Missing/non-numeric values must not become zero-power samples
+                // or false generator shutdowns. Preserve the no-value sentinel.
+                let val = v["value"].as_f64().filter(|v| v.is_finite() && *v >= -1.79769e300);
+                data.insert(tag, val);
             }
             let _ = self.data_tx.send(Arc::new(data));
         }

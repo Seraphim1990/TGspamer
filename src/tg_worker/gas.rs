@@ -20,7 +20,7 @@ impl GasCurve {
         Self::new(points)
     }
 
-    fn new(points: Vec<[f64; 2]>) -> Result<Self, String> {
+    pub(crate) fn new(points: Vec<[f64; 2]>) -> Result<Self, String> {
         if points.iter().flatten().any(|v| !v.is_finite() || *v < 0.0)
             || points.windows(2).any(|p| p[0][0] >= p[1][0])
             || points.len() == 1
@@ -52,7 +52,6 @@ pub struct GasCounter {
     sum: f64,
     count: u64,
     total: f64,
-    complete: bool,
 }
 
 impl GasCounter {
@@ -63,7 +62,6 @@ impl GasCounter {
             sum: 0.0,
             count: 0,
             total: 0.0,
-            complete: true,
         }
     }
 
@@ -75,13 +73,7 @@ impl GasCounter {
         if let Some(p) = power.filter(|p| p.is_finite() && *p >= 0.0) {
             self.sum += p;
             self.count += 1;
-        } else {
-            self.complete = false;
         }
-    }
-
-    pub fn mark_incomplete(&mut self) {
-        self.complete = false;
     }
 
     fn close_window(&mut self, end: Instant) {
@@ -94,8 +86,6 @@ impl GasCounter {
             };
             if let Some(rate) = rate {
                 self.total += rate * seconds / 3600.0;
-            } else {
-                self.complete = false;
             }
         }
         self.sum = 0.0;
@@ -109,23 +99,15 @@ impl GasCounter {
         }
     }
 
-    pub fn finish(mut self, now: Instant, known_start: bool) -> String {
+    /// Settle the partial window at a report/stop boundary without resetting
+    /// the lifetime total. The next window starts at this boundary.
+    pub fn checkpoint(&mut self, now: Instant) -> Option<f64> {
         self.advance(now);
         self.close_window(now);
         if self.curve.0.is_empty() {
-            "Орієнтовно спожито газу: недоступно (не задано таблицю витрат)".into()
-        } else if !self.complete {
-            format!(
-                "Орієнтовно спожито газу: {:.2} м³ за наявними даними (неповний облік)",
-                self.total
-            )
-        } else if !known_start {
-            format!(
-                "Орієнтовно спожито газу: {:.2} м³ від початку спостереження",
-                self.total
-            )
+            None
         } else {
-            format!("Орієнтовно спожито газу: {:.2} м³", self.total)
+            Some(self.total)
         }
     }
 }
@@ -148,8 +130,11 @@ mod tests {
         assert!((gas.total - 3.0).abs() < 1e-9);
         gas.sample(Some(100.0));
         assert!(
-            gas.finish(now + WINDOW + Duration::from_secs(300), true)
-                .contains("5.00 м³")
+            (gas.checkpoint(now + WINDOW + Duration::from_secs(300))
+                .unwrap()
+                - 5.0)
+                .abs()
+                < 1e-9
         );
         let gas = GasCounter::new(curve(), now);
         assert_eq!(gas.total, 0.0);
@@ -157,12 +142,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_windows_and_out_of_range_are_incomplete() {
+    fn missing_windows_and_out_of_range_are_skipped() {
         let now = Instant::now();
         let mut gas = GasCounter::new(curve(), now);
         gas.sample(Some(101.0));
         gas.advance(now + WINDOW);
-        assert!(!gas.complete);
         assert_eq!(gas.total, 0.0);
         gas.advance(now + WINDOW * 2);
         assert_eq!(gas.total, 0.0);
@@ -174,8 +158,8 @@ mod tests {
         assert!(GasCurve::new(vec![[0.0, -1.0], [1.0, 2.0]]).is_err());
         assert!(
             GasCounter::new(GasCurve::default(), Instant::now())
-                .finish(Instant::now(), true)
-                .contains("не задано")
+                .checkpoint(Instant::now())
+                .is_none()
         );
     }
 }

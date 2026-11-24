@@ -45,7 +45,10 @@ async fn run() -> Result<(), String> {
     tg_sender::spawn_telegram_worker(tg_cfg, notify_rx);
 
     let gas_curve = tg_worker::gas::GasCurve::load("setting/settings.ini")?;
-    spawn_generator_monitor(client.data(), notify_tx, gas_curve);
+    let (report_tx, report_rx) = mpsc::unbounded_channel();
+    let (request_tx, request_rx) = mpsc::unbounded_channel();
+    tg_worker::reports::spawn_report_worker(report_rx, request_tx, notify_tx.clone());
+    spawn_generator_monitor(client.data(), notify_tx, gas_curve, request_rx, report_tx);
 
     client.subscribe(Subscription {
         tags: vec!["KGU_generator_work".into(), "KGU_gen_power".into()],
